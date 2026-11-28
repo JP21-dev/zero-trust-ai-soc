@@ -686,14 +686,15 @@ def behavior_findings(endpoint_id: str, events: list[dict[str, Any]]) -> list[di
         if et == "connection":
             if e.get("dst_port") in ATTACKER_PORTS:
                 flags["attacker_port"] = f"port {e['dst_port']}"
-            if name in LOLBINS and e.get("dst_ip"):
+            if name in LOLBINS and e.get("dst_ip") and e["dst_ip"] != settings.tailscale_ip:   # not the Hub itself
                 flags["lolbin_network"] = name
         if et in ("connection", "process", "service", "task"):
             obf = [label for label, p in OBFUSCATION if p.search(cmd)]
             if obf:
                 flags["obfuscated_command"] = ", ".join(obf)
-            if RAW_IP_URL.search(cmd):
-                flags["raw_ip_download"] = RAW_IP_URL.search(cmd).group(0)
+            raw = [m.group(0) for m in RAW_IP_URL.finditer(cmd) if m.group(0).split("//", 1)[1] != settings.tailscale_ip]
+            if raw:
+                flags["raw_ip_download"] = raw[0]
         if et == "process" and _basename(e.get("parent_name") or "") in OFFICE_APPS and name in SCRIPT_HOSTS:
             flags["office_child"] = f"{_basename(e.get('parent_name') or '')} → {name}"
         if path and DOUBLE_EXT.search(path):
@@ -1992,14 +1993,20 @@ async def _deployer_tick(force: bool = False) -> str:
     keys = passkeys.public_keys()
     if not keys:
         return status("off: no passkey enrolled")
-    prop = DEPLOY.get("proposal")
-    if prop and prop["challenge_id"] in PENDING:
-        return status(f"waiting for your passkey on release #{prop['seq']}")
-    DEPLOY["proposal"] = None
     files = await asyncio.to_thread(releases.hub_files)
     if files is None:
         return status("off: the Hub has no complete copy of the shipper folder")
     digest = files_digest(ReleaseStore.hashes(files))
+    prop = DEPLOY.get("proposal")
+    if prop and prop["challenge_id"] in PENDING:
+        if prop["digest"] == digest:
+            return status(f"waiting for your passkey on release #{prop['seq']}")
+        # The build changed while you were being asked: withdraw the outdated request.
+        async with PENDING_LOCK:
+            PENDING.pop(prop["challenge_id"], None)
+        activity.record("release_withdrawn", seq=prop["seq"])
+        log.warning("deployer: release #%d withdrawn, the shipper folder changed", prop["seq"])
+    DEPLOY["proposal"] = None
     if digest == releases.current_digest():
         return status(f"up to date: release #{releases.current['seq']}")
     if not force and digest == releases.state.get("denied"):

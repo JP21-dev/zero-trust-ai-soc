@@ -45,6 +45,9 @@ NS = {"e": "http://schemas.microsoft.com/win/2004/08/events/event"}
 MAX_PER_READ = 2000
 MAX_HASH_BYTES = 64 * 2**20
 DEDUP_SECONDS = 900
+# Only admin-protected install folders: a normal user can create C:\msys64, so it's not trusted.
+UNIX_LAYERS = ("c:\\program files\\git\\", "c:\\program files (x86)\\git\\")
+POLICY_TEST = re.compile(r"\\__PSScriptPolicyTest_[a-z0-9]+\.[a-z0-9]+\.psm?1$", re.I)
 DNS_DEDUP_SECONDS = 6 * 3600
 MAX_DNS_PER_READ = 400
 LOCAL_SUFFIXES = (".local", ".lan", ".home", ".arpa", ".ts.net", ".localdomain", ".internal", ".localhost",
@@ -258,6 +261,10 @@ class SysmonReader:
             else:
                 if not RUNNABLE.search(target) and "\\startup\\" not in target.lower():
                     return None
+                # PowerShell writes a throwaway __PSScriptPolicyTest_*.ps1 to Temp every time it starts.
+                if POLICY_TEST.search(target) and _base(d.get("Image")) in ("powershell.exe", "pwsh.exe") \
+                        and _under(d.get("Image"), SYSTEM_ROOTS):
+                    return None
                 sha = self._hash(target)
             if self._dup(f"f|{target.lower()}|{sha}"):
                 return None
@@ -335,6 +342,9 @@ class SysmonReader:
                     "sha256": self._hash(image) if image and not _under(image, SYSTEM_ROOTS) else None}
         if eid == 25:   # process tampering
             image = d.get("Image", "")
+            # Git for Windows emulates Unix fork(), which Sysmon reports as tampering.
+            if _under(image, UNIX_LAYERS):
+                return None
             if self._dup(f"t|{image.lower()}"):
                 return None
             return {**base, "event_type": "tamper", "process_name": _base(image), "exe_path": image,

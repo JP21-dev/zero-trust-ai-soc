@@ -1128,6 +1128,7 @@ const KINDS = {
   agent_modified: ["🚨", (e) => `${e.endpoint_id}: the SOC agent's code was changed (${(e.files || []).join(", ")})`],
   release_proposed: ["📦", (e) => `Release #${e.seq} proposed (${(e.changed || []).join(", ") || "first release"}): waiting for your passkey`],
   release_approved: ["✅", (e) => `Release #${e.seq} approved by ${e.approved_by}`],
+  release_withdrawn: ["↪️", (e) => `Release #${e.seq} withdrawn: the build changed, so a new one was proposed`],
   release_applied: ["⬆️", (e) => `${e.endpoint_id} updated to release #${e.seq}`],
   release_rolled_back: ["↩️", (e) => `${e.endpoint_id} rolled back release #${e.seq}: ${e.detail}`],
   release_needs_installer: ["🧰", (e) => `${e.endpoint_id} needs the installer for release #${e.seq}: ${e.detail}`],
