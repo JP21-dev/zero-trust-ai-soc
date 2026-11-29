@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     agent_release_dir: Path = Path("/app/shipper_release")
     # Deployer: propose agent releases for your passkey when the shipper folder changes.
     deployer_enabled: bool = True
+    # Outside uptime monitor to ping every 5 minutes (e.g. a healthchecks.io ping URL), so
+    # you're alerted when the Hub itself goes down. Empty = off.
+    heartbeat_url: str | None = None
 
     @property
     def abusech_auth_key(self) -> str | None:

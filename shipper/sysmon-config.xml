@@ -116,8 +116,17 @@
     <RuleGroup name="" groupRelation="or">
       <FileDelete onmatch="include" />
     </RuleGroup>
+    <!-- 26: deletions in users' documents (mass deletion = ransomware) and of the decoy files.
+         Logged only, no copies kept. -->
     <RuleGroup name="" groupRelation="or">
-      <FileDeleteDetected onmatch="include" />
+      <FileDeleteDetected onmatch="include">
+        <TargetFilename condition="contains">SOC decoy files - do not touch</TargetFilename>
+        <TargetFilename condition="contains">\Documents\</TargetFilename>
+        <TargetFilename condition="contains">\Desktop\</TargetFilename>
+        <TargetFilename condition="contains">\Pictures\</TargetFilename>
+        <TargetFilename condition="contains">\Videos\</TargetFilename>
+        <TargetFilename condition="contains">\Music\</TargetFilename>
+      </FileDeleteDetected>
     </RuleGroup>
     <RuleGroup name="" groupRelation="or">
       <PipeEvent onmatch="include" />

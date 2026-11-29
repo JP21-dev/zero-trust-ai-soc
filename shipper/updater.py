@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,14 @@ FLAG_USER_PRESENT, FLAG_USER_VERIFIED = 0x01, 0x04
 
 class ReleaseRejected(Exception):
     pass
+
+
+def _replaceable(name: str) -> bool:
+    """Agent files a release may add or replace: Python modules and the Sysmon config.
+    Never the launcher (it does the rollback), never a path."""
+    if name == "agent_launcher.py":
+        return False
+    return name == "sysmon-config.xml" or bool(re.fullmatch(r"[a-z0-9_]{1,64}\.py", name))
 
 
 def _b64d(text: str) -> bytes:
@@ -126,7 +135,7 @@ def verify_release(release: dict[str, Any], pin: dict[str, Any]) -> dict[str, An
     if manifest.get("origin") != origin or manifest.get("rp_id") != rp_id:
         raise ReleaseRejected("manifest is for a different Hub")
     files = manifest.get("files")
-    if not isinstance(files, dict) or set(files) - set(RELEASE_FILES):
+    if not isinstance(files, dict) or not all(_replaceable(n) for n in files):
         raise ReleaseRejected("manifest lists files a self-update may not replace")
     for meta in files.values():
         if not (isinstance(meta, dict) and isinstance(meta.get("sha256"), str) and len(meta["sha256"]) == 64

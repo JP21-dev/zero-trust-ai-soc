@@ -86,11 +86,12 @@ through the real pipeline and posts pass/fail to Discord.
   as unprotected on the dashboard.
 - **Zero-trust networking.** Everything is reachable only over your Tailscale tailnet. The
   vector DB has no network egress at all. Containers are read-only, non-root, no capabilities.
-- **Dashboard + test lab.** 20 attack scenarios (prompt injection, masquerading, plain
+- **Dashboard + test lab.** 22 attack scenarios (prompt injection, masquerading, plain
   malware, hidden PowerShell, fake svchost, known-malware download, Office macro, auto-start
   persistence, LSASS password theft, Defender turned off, malware domain lookup, malicious
-  service, scheduled-task persistence, password guessing, new admin account, memory, full
-  attack chain, and false-alarm checks; see the [Threat catalog](#threat-catalog)), with results posted to Discord. A live window follows each test attack through
+  service, scheduled-task persistence, password guessing, new admin account, ransomware, USB
+  drive, memory, full attack chain, and false-alarm checks; see the
+  [Threat catalog](#threat-catalog)), with results posted to Discord. A live window follows each test attack through
   the agents step by step, showing how it's read and stopped, and lets you approve or deny
   it right there.
 
@@ -169,6 +170,14 @@ else gets a **review alert** with no automatic action.
 | New administrators | An account added to the local Administrators group (4732) | `admin_added` | 70 | New admin account |
 | New remote-desktop users | An account added to Remote Desktop Users (4732) | `rdp_user_added` | 45 | |
 
+### Ransomware and devices
+
+| Threat | Example | Rule | Points | Test lab |
+|---|---|---|---|---|
+| Ransomware decoys touched | The agent keeps a hidden folder of fake documents ("Passwords 2026.xlsx"…) in each user's Documents. Any change, deletion or new file there is reported, with the program that did it when Sysmon saw it | `canary_touched` | 90 | Ransomware |
+| Mass deletion of your files | One program deleting 50+ files in Documents, Desktop, Pictures, Videos or Music within a minute (Sysmon 26); the Warden proposes quarantining it, which also stops it | `mass_file_change` | 70 | Ransomware |
+| USB drives | A USB stick or SD card connected (Windows disk log 1006): a Discord heads-up and a dashboard entry, no passkey alert | `usb_storage` | 30 | USB drive plugged in |
+
 ### Microsoft Defender
 
 | Threat | Example | Rule | Points | Test lab |
@@ -193,6 +202,9 @@ else gets a **review alert** with no automatic action.
 | Flooding the Hub | Thousands of requests per second | Rate limits plus container CPU/memory/process caps | |
 | Rewriting the history | Editing the activity log to hide an incident | Hash-chained audit log, checked at startup, daily checkpoints in Discord | |
 | Killing the agent | Malware stopping the shipper on an endpoint | Silent-agent alert when Tailscale still shows the machine online | |
+| Taking the Hub down | Docker stopped, the Hub crashed, or the machine is off: then nothing sends alerts | Heartbeat: the Hub pings an outside uptime monitor every 5 minutes, which alerts you when the pings stop (`HEARTBEAT_URL`) | |
+| Losing the Hub | Disk failure, theft, a wiped machine | Nightly AES-256 encrypted backup (passkeys, history, audit log, secrets) to OneDrive or another folder; `tools/restore-hub.ps1` puts it back | |
+| A compromised device probing the Hub | Malware on one laptop trying the Hub's Docker, file sharing or remote desktop over Tailscale | Tailscale access policy that opens only the SOC's two ports on the Hub (`docs/tailscale-policy.hujson`) | |
 | Pushing malicious agent code | Using a hijacked Hub to "update" every endpoint with malware | Endpoints only install a release your passkey signed (the WebAuthn challenge is the release's own hash), checked on the endpoint against passkeys pinned at install; only the agent's own files can be replaced, never with an older release | |
 | Tampering with the agent | Editing or deleting the shipper's code on an endpoint | Self-check: every ~10 min the agent reports its files' SHA-256; any version the Hub never shipped is a 🚨 Discord alert (an agent that's merely out of date is shown, not alerted). It catches casual tampering; an attacker already running as SYSTEM could fake the report | |
 
@@ -200,8 +212,8 @@ else gets a **review alert** with no automatic action.
 
 Ideas for new rows. Pull requests welcome.
 
-- Ransomware-style mass file encryption or renames
-- USB storage devices
+- Ransomware that encrypts files in place without touching the decoys or deleting originals
+- Other USB devices (keyboards that type commands, network adapters)
 - Lateral movement between your machines (SMB/RDP/WinRM)
 - Successful logins at unusual times or from new places
 - Newly registered or algorithm-generated (DGA) domains that aren't on a threat list yet
@@ -303,7 +315,19 @@ each one is. Re-run the installer only when an update says it needs it (a new Py
 dependency, or a change to `agent_launcher.py`). Set `DEPLOYER_ENABLED=false` in `.env` to
 update with the installer only.
 
-### 4. Open the dashboard
+### 4. Protect the Hub itself
+
+- **Know when it's down.** Create a free check at [healthchecks.io](https://healthchecks.io) with a
+  10-minute period, connect its Discord or email integration, and put its ping URL in `.env` as
+  `HEARTBEAT_URL`, then `docker compose up -d`.
+- **Back it up.** `powershell -ExecutionPolicy Bypass -File .\tools\backup-hub.ps1 -Register`
+  makes an encrypted backup now and every night at 03:30 (to OneDrive\SOC-Backups when you have
+  OneDrive). Save the passphrase it prints in your password manager. To restore:
+  `.\tools\restore-hub.ps1 -File <backup file>`.
+- **Lock down Tailscale.** Fill in `docs/tailscale-policy.hujson` and paste it into the Tailscale
+  admin console's Access controls. Tailscale runs the tests inside it before saving.
+
+### 5. Open the dashboard
 
 `https://<hub>.ts.net/dashboard`: sign in with your passkey, then try **Test lab → Run all tests**.
 
@@ -312,8 +336,8 @@ update with the installer only.
 Be honest with yourself about what this does **not** do:
 
 - **Only what's in the [Threat catalog](#threat-catalog).** Without Sysmon it sees network
-  connections and Windows' own logs only (no DNS, files or short connections). It doesn't see
-  ransomware-style mass encryption or USB, and threat intel only knows what's already listed.
+  connections and Windows' own logs only (no DNS, files, deletions or short connections).
+  Threat intel only knows what's already listed.
 - **Brand-new services and tasks from normal apps are shown, not alerted.** They only alert
   with a second red flag (a risky folder, a shell, a hidden command).
 - **Most rules need two red flags to alert.** A program in `Program Files` calling out on
@@ -346,8 +370,14 @@ orchestrator/app/
                           domains and C2 servers (ThreatFox)
   agentcheck.py           Agent self-check against the Hub's copy of shipper/
   releases.py             Agent releases for the Deployer
+  backup.py               Encrypted backup/restore (used by tools/)
   audit.py                Hash-chained audit log
   tokens.py               Per-endpoint tokens
+tools/
+  backup-hub.ps1          Encrypted Hub backup, optionally scheduled nightly
+  restore-hub.ps1         Restore the Hub from a backup
+docs/
+  tailscale-policy.hujson Tailscale access policy template
 shipper/
   shipper.py              Endpoint telemetry shipper
   sysmon.py               Reads Sysmon file/process/registry/DNS/network events

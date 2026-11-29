@@ -1134,6 +1134,7 @@ const KINDS = {
   release_needs_installer: ["🧰", (e) => `${e.endpoint_id} needs the installer for release #${e.seq}: ${e.detail}`],
   release_rejected: ["🚨", (e) => `${e.endpoint_id} refused release #${e.seq}: ${e.detail}`],
   release_failed: ["⚠️", (e) => `${e.endpoint_id} couldn't install release #${e.seq}: ${e.detail}`],
+  usb_connected: ["🔌", (e) => `USB drive connected to ${e.endpoint_id}: ${e.device} (${e.detail})`],
   agent_restored: ["✅", (e) => `${e.endpoint_id}: the SOC agent's code is back to a known version`],
   endpoint_back: ["✅", (e) => `${e.endpoint_id} is checking in again after ${Math.max(1, Math.round(e.quiet_seconds / 60))} min`],
 };
@@ -1177,6 +1178,9 @@ function renderSystem(d) {
     ["Threat intel", (d.intel.feed ? num(d.intel.feed) + " MalwareBazaar" : "No MalwareBazaar") + " + " + num(d.intel.custom)
       + " custom fingerprints + EICAR" + (d.intel.updated_at ? " · updated " + ago(d.intel.updated_at, d.now) : "")
       + (d.intel.last_error ? " · MalwareBazaar: " + d.intel.last_error : "")],
+    ["Hub heartbeat", !d.heartbeat || !d.heartbeat.configured ? "Off: set HEARTBEAT_URL to be alerted if the Hub goes down"
+      : d.heartbeat.last_error ? "⚠ last ping failed: " + d.heartbeat.last_error
+      : d.heartbeat.last_ok ? "Pinging your uptime monitor every 5 min (last " + ago(d.heartbeat.last_ok, d.now) + ")" : "Starting"],
     ["Domain & C2 intel", d.intel.domains || d.intel.c2
       ? num(d.intel.domains) + " malware domains + " + num(d.intel.c2) + " C2 addresses (ThreatFox)"
         + (d.intel.tf_updated_at ? " · updated " + ago(d.intel.tf_updated_at, d.now) : "")

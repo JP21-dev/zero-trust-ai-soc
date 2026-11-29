@@ -1,0 +1,36 @@
+// Tailscale access policy for the SOC (paste into https://login.tailscale.com/admin/acls).
+//
+// The default policy lets every device reach every port on every other device. This one
+// lets devices reach the Hub ONLY on the two ports the SOC uses, so a compromised laptop
+// can't even try the Hub's Docker, file sharing or remote desktop. Your other devices
+// keep reaching each other as before.
+//
+// Replace the 100.x.y.z addresses with yours (`tailscale status`). Add each new device
+// here when you add it to the tailnet: anything not listed can't reach anything.
+// If you use remote desktop (3389) or file sharing (445) to the Hub over Tailscale, add
+// those ports to the Hub rules below. Chrome Remote Desktop doesn't need them.
+{
+  "hosts": {
+    "soc-hub":   "100.x.y.1",   // the Hub
+    "laptop-1":  "100.x.y.2",   // an endpoint
+    "laptop-2":  "100.x.y.3",   // another endpoint
+    "phone":     "100.x.y.4",   // approves with its passkey
+  },
+
+  "acls": [
+    // Endpoints: telemetry, orders and updates (8080), key pinning (443).
+    {"action": "accept", "src": ["soc-hub", "laptop-1", "laptop-2"], "dst": ["soc-hub:8080", "soc-hub:443"]},
+    // Phone: dashboard and approval pages only.
+    {"action": "accept", "src": ["phone"], "dst": ["soc-hub:443"]},
+    // Everything else between your own devices works as before.
+    {"action": "accept", "src": ["soc-hub", "laptop-1", "laptop-2", "phone"],
+     "dst": ["laptop-1:*", "laptop-2:*", "phone:*"]},
+  ],
+
+  // Tailscale checks these when you save; a mistake is rejected instead of applied.
+  "tests": [
+    {"src": "laptop-1", "accept": ["soc-hub:8080", "soc-hub:443"],
+     "deny": ["soc-hub:22", "soc-hub:445", "soc-hub:3389", "soc-hub:2375"]},
+    {"src": "phone", "accept": ["soc-hub:443"], "deny": ["soc-hub:8080", "soc-hub:445"]},
+  ],
+}

@@ -136,9 +136,13 @@ class TelemetryEvent(BaseModel):
     #   task      a new scheduled task (Security 4698)
     #   logon     failed logins, counted on the endpoint (Security 4625; count = last 10 min)
     #   account   a local account created or added to Administrators (4720 / 4732)
+    #   usb       a USB or SD-card drive was connected (Partition/Diagnostic 1006)
+    # or ransomware signs (shipper/sysmon.py):
+    #   canary    a decoy file in Documents was changed or deleted
+    #   bulk_delete  one program deleted many user files within a minute (count)
     event_type: Literal["connection", "process", "file", "registry", "lsass", "injection",
                         "driver", "tamper", "dns", "defender", "service", "task", "logon",
-                        "account"] = "connection"
+                        "account", "usb", "canary", "bulk_delete"] = "connection"
     process_name: str = Field(min_length=1, max_length=260)
     pid: int | None = Field(default=None, ge=0)
     exe_path: str | None = Field(default=None, max_length=1024)
@@ -398,7 +402,7 @@ SEEN_EPSILON = 1e-6
 
 
 NON_CONNECTION_FP = ("run:", "file:", "reg:", "lsass:", "inject:", "driver:", "tamper:", "dns:", "defender:",
-                     "svc:", "task:", "logon:", "acct:")
+                     "svc:", "task:", "logon:", "acct:", "usb:", "canary:", "bulk:")
 
 
 def fingerprint(endpoint_id: str, event: dict[str, Any]) -> str | None:
@@ -436,6 +440,12 @@ def fingerprint(endpoint_id: str, event: dict[str, Any]) -> str | None:
         return f"{endpoint_id}|logon:{event.get('dst_ip') or 'local'}:{bucket}"
     if et == "account":
         return f"{endpoint_id}|acct:{event.get('rule') or '?'}:{(event.get('object_name') or '?').lower()}"
+    if et == "usb":
+        return f"{endpoint_id}|usb:{(event.get('object_name') or '?').lower()}|{(event.get('detail') or '').lower()}"
+    if et == "canary":
+        return f"{endpoint_id}|canary:{name}"
+    if et == "bulk_delete":
+        return f"{endpoint_id}|bulk:{name}#{sha}"
     return f"{endpoint_id}|{et}:{name}"
 
 
@@ -614,6 +624,7 @@ BEHAVIOR_POINTS = {
     "script_service": 45, "script_task": 20,
     "failed_logins": 20, "password_guessing": 70,
     "account_created": 45, "admin_added": 70, "rdp_user_added": 45,
+    "canary_touched": 90, "mass_file_change": 70, "usb_storage": 30,
 }
 BEHAVIOR_LABELS = {
     "known_malware": "matches a known-malware fingerprint",
@@ -646,6 +657,9 @@ BEHAVIOR_LABELS = {
     "account_created": "a new local account was created",
     "admin_added": "an account was added to Administrators",
     "rdp_user_added": "an account was added to Remote Desktop Users",
+    "canary_touched": "ransomware decoy files were changed or deleted",
+    "mass_file_change": "one program deleted many of your files at once",
+    "usb_storage": "a USB drive was connected",
 }
 SCRIPT_SERVICE_HOSTS = {"cmd.exe", "powershell.exe", "pwsh.exe", "mshta.exe", "wscript.exe", "cscript.exe",
                         "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe"}
@@ -744,6 +758,12 @@ def behavior_findings(endpoint_id: str, events: list[dict[str, Any]]) -> list[di
                 flags["password_guessing"] = who[:160]
             elif n >= 3:
                 flags["failed_logins"] = who[:160]
+        if et == "canary":
+            flags["canary_touched"] = (e.get("detail") or "decoy touched")[:160]
+        if et == "bulk_delete" and (e.get("count") or 0) >= 50:
+            flags["mass_file_change"] = (e.get("detail") or f"{e.get('count')} files")[:160]
+        if et == "usb":
+            flags["usb_storage"] = f"{e.get('object_name') or 'drive'} ({e.get('detail') or ''})"[:160]
         if et == "account" and e.get("rule") in ("account_created", "admin_added", "rdp_user_added"):
             flags[e["rule"]] = (f"{e.get('object_name') or '?'}" + (f" by {e['user']}" if e.get("user") else ""))[:160]
         if flags:
@@ -1522,6 +1542,32 @@ async def _intel_loop() -> None:
         await asyncio.sleep(3600)
 
 
+HEARTBEAT: dict[str, Any] = {"last_ok": None, "last_error": None}
+
+
+async def _heartbeat_loop() -> None:
+    """Ping an outside uptime monitor (e.g. healthchecks.io) every 5 minutes. If the Hub,
+    Docker or the whole machine stops, the pings stop, and that service alerts you: the
+    one failure the Hub can't report itself. Only a bare request is sent, no data."""
+    url = settings.heartbeat_url
+    if not url:
+        return
+    if not url.startswith("https://"):
+        log.error("heartbeat: HEARTBEAT_URL must be https://; not pinging")
+        HEARTBEAT["last_error"] = "HEARTBEAT_URL must start with https://"
+        return
+    while True:
+        try:
+            r = await rt.http.get(url, timeout=10, headers={"User-Agent": "soc-hub-heartbeat/1"})
+            r.raise_for_status()
+            HEARTBEAT["last_ok"], HEARTBEAT["last_error"] = time.time(), None
+        except Exception as exc:
+            if HEARTBEAT["last_error"] is None:
+                log.warning("heartbeat: ping failed: %s", type(exc).__name__)
+            HEARTBEAT["last_error"] = type(exc).__name__
+        await asyncio.sleep(300)
+
+
 async def _purge_loop() -> None:
     while True:
         await asyncio.sleep(10)
@@ -1574,12 +1620,14 @@ async def lifespan(_: FastAPI):
     purger = asyncio.create_task(_purge_loop())
     intel_task = asyncio.create_task(_intel_loop())
     deploy_task = asyncio.create_task(_deploy_loop())
+    beat_task = asyncio.create_task(_heartbeat_loop())
     try:
         yield
     finally:
         purger.cancel()
         intel_task.cancel()
         deploy_task.cancel()
+        beat_task.cancel()
         await rt.http.aclose()
 
 
@@ -1690,6 +1738,9 @@ async def ingest(batch: IngestBatch, ident: ShipperIdentity = Depends(require_sh
     rate_limit("ingest", batch.endpoint_id.lower())
     raw = [e.model_dump(mode="json") for e in batch.events]
     final = await run_pipeline(batch.endpoint_id, raw)
+    for e in raw:
+        if e.get("event_type") == "usb":
+            await _usb_notice(batch.endpoint_id.lower(), e)
     return IngestResult(
         endpoint_id=batch.endpoint_id,
         received=len(raw),
@@ -1704,6 +1755,28 @@ async def ingest(batch: IngestBatch, ident: ShipperIdentity = Depends(require_sh
         decision=final.get("decision", "unknown"),
         challenge_ids=final.get("challenge_ids") or [],
     )
+
+
+USB_NOTICED: dict[tuple[str, str], float] = {}
+
+
+async def _usb_notice(ep: str, e: dict[str, Any]) -> None:
+    """A heads-up in Discord when a USB drive is plugged in: no approval needed, nothing to block."""
+    key = (ep, f"{e.get('object_name')}|{e.get('detail')}")
+    now = time.time()
+    if now - USB_NOTICED.get(key, 0) < 12 * 3600:
+        return
+    if len(USB_NOTICED) > 1000:
+        USB_NOTICED.clear()
+    USB_NOTICED[key] = now
+    activity.record("usb_connected", endpoint_id=ep, device=(e.get("object_name") or "")[:120],
+                    detail=(e.get("detail") or "")[:200])
+    await _post_discord({"embeds": [{
+        "title": f"🔌 USB drive connected to {ep}",
+        "color": 0x3B82F6,
+        "description": (f"`{_safe_md(e.get('object_name') or 'drive', 120)}` · {_safe_md(e.get('detail') or '', 200)}\n"
+                        "If that wasn't you or someone you trust, check that machine."),
+    }]}, "usb notice")
 
 
 @app.post("/warden/verify-fido2", response_model=ExecutionOrder)
@@ -2802,6 +2875,7 @@ async def dashboard_summary(session: dict = Depends(require_dashboard)) -> Respo
         "watch": _watch_view(now),
         "intel": intel.status(),
         "integrity": _integrity_view(),
+        "heartbeat": {"configured": bool(settings.heartbeat_url), **HEARTBEAT},
         "deployer": _deployer_view(),
         "audit": audit.status(),
         "token_kind": dict(TOKEN_KIND),
@@ -2812,7 +2886,7 @@ async def dashboard_summary(session: dict = Depends(require_dashboard)) -> Respo
             "scenarios": [{"id": s.id, "name": s.name, "icon": s.icon, "tagline": s.tagline,
                            "agents": list(s.agents), "expected": s.expected, "escalates": s.escalates}
                           for s in testlab.SCENARIOS.values()],
-            "runs": [r.as_dict() for r in reversed(TEST_RUNS.values())][:20],
+            "runs": [r.as_dict() for r in reversed(TEST_RUNS.values())][:30],
         },
         **snap,
     }

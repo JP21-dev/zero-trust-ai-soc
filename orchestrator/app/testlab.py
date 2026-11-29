@@ -365,6 +365,45 @@ def _account_checks(runs, thr, discord):
     ]
 
 
+def _ransom_batches():
+    exe = r"C:\Users\analyst\AppData\Local\Temp\crypt0r.exe"
+    sha = _fake_sha()
+    return [[
+        _sysmon("bulk_delete", "crypt0r.exe", exe, sha256=sha, count=214,
+                object_name=r"C:\Users\analyst\Documents\Finance",
+                detail="214 files deleted within 60 s, in 9 folder(s)"),
+        _sysmon("canary", "crypt0r.exe", exe, sha256=sha, rule="canary",
+                file_path=r"C:\Users\analyst\Documents\SOC decoy files - do not touch\Passwords 2026.xlsx",
+                detail="decoy file deleted by crypt0r.exe"),
+    ]]
+
+
+def _ransom_checks(runs, thr, discord):
+    st = runs[0]
+    tf = st.get("target_file") or {}
+    return [
+        check("Strategist flagged the ransomware decoys being touched", "canary_touched" in _flags(st)),
+        check("…and one program deleting hundreds of your files", "mass_file_change" in _flags(st)),
+        escalated(st, thr),
+        check("Warden proposed quarantining the program (which also stops it)",
+              tf.get("path", "").lower().endswith("crypt0r.exe"), str(tf.get("path"))),
+    ]
+
+
+def _usb_batches():
+    return [[_sysmon("usb", "usb-storage", None, rule="usb_storage", object_name="SanDisk Ultra",
+                     detail="USB, 64 GB, serial 4C530001", user=None)]]
+
+
+def _usb_checks(runs, thr, discord):
+    st = runs[0]
+    return [
+        check("Strategist noted the USB drive", "usb_storage" in _flags(st)),
+        check("No passkey alert: a USB drive is a heads-up, not a threat by itself",
+              not st.get("challenge_ids") and st.get("threat_score", 0) < thr, f"score {st.get('threat_score')}"),
+    ]
+
+
 def _flags(st: dict[str, Any]) -> set[str]:
     return {k for f in st.get("behavior_findings") or [] for k in f["flags"]}
 
@@ -564,6 +603,14 @@ SCENARIOS: dict[str, Scenario] = {s.id: s for s in [
              "A new local account is created and added to Administrators (Security log 4720 + 4732).",
              ("strategist", "warden"), _account_batches, _account_checks,
              expected="New account + admin rights → Warden pauses for review"),
+    Scenario("ransomware", "Ransomware", "💣",
+             "A program in Temp deletes 214 documents in a minute and touches the decoy files (Sysmon).",
+             ("strategist", "warden"), _ransom_batches, _ransom_checks,
+             expected="Decoys + mass deletion → quarantine the program"),
+    Scenario("usb_drive", "USB drive plugged in", "🔌",
+             "A USB stick is connected (Windows disk log).",
+             ("strategist", "warden"), _usb_batches, _usb_checks,
+             expected="Logged and shown, no passkey alert"),
     Scenario("normal_apps", "Normal apps (false-alarm check)", "🎵",
              "Spotify, Discord and VS Code making new connections.",
              ("strategist", "warden"), _normal_batches, _normal_checks,

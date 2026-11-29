@@ -37,7 +37,8 @@ Configuration: environment variables, falling back to <SOC_STATE_DIR>/config.jso
 Windows event logs (see sysmon.py and winlog.py), every ~20 s:
   SOC_SYSMON          1 (default) or 0. Sysmon process/file/registry/DNS/... events.
   SOC_WINLOG          1 (default) or 0. Defender, new services and tasks, failed
-                      logins, new accounts and admins, from Windows' own logs.
+                      logins, new accounts and admins, USB drives, from Windows' own logs.
+  SOC_CANARY          1 (default) or 0. Ransomware decoy files in each user's Documents.
 
 Agent self-check: every ~10 min (and at start) the shipper reports the SHA-256 of
 its own files to the Hub (POST /integrity), which alerts if they don't match any
@@ -525,6 +526,15 @@ def run(dry_run: bool) -> None:
     if IS_WINDOWS and os.environ.get("SOC_SYSMON", "1") != "0":
         from sysmon import SysmonReader
         reader = SysmonReader(STATE_DIR, include_cmdline=INCLUDE_CMDLINE)
+    canaries = None
+    if IS_WINDOWS and os.environ.get("SOC_CANARY", "1") != "0":
+        try:
+            from sysmon import CanaryWatch
+            canaries = CanaryWatch(STATE_DIR)
+            canaries.ensure()
+        except Exception:   # decoys are a bonus; never block telemetry
+            log.exception("canary: setup failed")
+            canaries = None
     logs = None
     if IS_WINDOWS and os.environ.get("SOC_WINLOG", "1") != "0":
         from winlog import WinLogReader
@@ -556,6 +566,11 @@ def run(dry_run: bool) -> None:
     next_tick = time.monotonic()
     while not stop.is_set():
         events = sampler.sample()
+        if canaries is not None and cycle % 2 == 0:
+            try:
+                events += canaries.check()
+            except Exception:
+                log.exception("canary check crashed")
         if reader is not None and cycle % 2 == 0:   # Sysmon every ~20 s
             events += reader.read()
         if logs is not None and cycle % 2 == 1:     # Windows logs every ~20 s, in between

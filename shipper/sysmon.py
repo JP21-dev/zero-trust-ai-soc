@@ -16,6 +16,13 @@ Windows' own `wevtutil` (no extra Python packages) and maps them to Hub events:
   Sysmon 3   network connection      -> "connection" (config: risky programs/ports only; catches
                                         connections shorter than the shipper's 10 s sampling)
   Sysmon 22  DNS lookup              -> "dns"       (each program+domain once per 6 hours)
+  Sysmon 26  file deleted            -> "canary"     when it's one of the ransomware decoys below
+                                     -> "bulk_delete" when one program deletes 50+ files in your
+                                        Documents/Desktop/Pictures/Videos/Music within a minute
+
+Ransomware decoys (CanaryWatch, end of this file): a hidden folder of fake documents in
+each user's Documents. Nothing should ever touch them, so any change, deletion or new
+file there is reported. Ransomware tends to hit every document it can find.
 
 To keep the Hub's view meaningful and the traffic small, routine noise is dropped
 here: launches of programs installed under C:\\Windows or Program Files (unless
@@ -25,8 +32,11 @@ same launch within 15 minutes.
 """
 from __future__ import annotations
 
+import collections
+import ctypes
 import hashlib
 import ipaddress
+import random
 import json
 import logging
 import os
@@ -49,6 +59,10 @@ DEDUP_SECONDS = 900
 UNIX_LAYERS = ("c:\\program files\\git\\", "c:\\program files (x86)\\git\\")
 POLICY_TEST = re.compile(r"\\__PSScriptPolicyTest_[a-z0-9]+\.[a-z0-9]+\.psm?1$", re.I)
 DNS_DEDUP_SECONDS = 6 * 3600
+CANARY_DIR = "SOC decoy files - do not touch"
+BULK_DIRS = re.compile(r"^[a-z]:\\users\\[^\\]+\\(?:onedrive[^\\]*\\)?(?:documents|desktop|pictures|videos|music)\\", re.I)
+BULK_SKIP = re.compile(r"\\(?:node_modules|\.git|__pycache__|\.venv)\\", re.I)
+BULK_COUNT, BULK_WINDOW = 50, 60
 MAX_DNS_PER_READ = 400
 LOCAL_SUFFIXES = (".local", ".lan", ".home", ".arpa", ".ts.net", ".localdomain", ".internal", ".localhost",
                   ".home.arpa", ".mshome.net")
@@ -130,6 +144,8 @@ class SysmonReader:
         self.seen: dict[str, float] = {}
         self.dns_seen: dict[str, float] = {}
         self.dns_this_read = 0
+        self.deletes: dict[str, collections.deque] = {}
+        self.bulk_reported: dict[str, float] = {}
         self.hash_cache: dict[tuple, str | None] = {}
         self.available: bool | None = None
         try:
@@ -187,6 +203,7 @@ class SysmonReader:
                 ev = None
             if ev:
                 events.append(self._clip(ev))
+        events += [self._clip(e) for e in self._bulk_events()]
         if records:
             self._save()
         now = time.time()
@@ -340,6 +357,19 @@ class SysmonReader:
                     "user": d.get("User"), "domain": q, "dst_ip": ips[0] if ips else None,
                     "detail": ";".join(ips[:8]) or None,
                     "sha256": self._hash(image) if image and not _under(image, SYSTEM_ROOTS) else None}
+        if eid == 26:   # file deleted (config: user folders and the decoys only)
+            target, image = d.get("TargetFilename", ""), d.get("Image", "")
+            if CANARY_DIR.lower() in target.lower():
+                if self._dup(f"c|{image.lower()}|{target.lower()}"):
+                    return None
+                return {**base, "event_type": "canary", "process_name": _base(image) or "unknown", "exe_path": image,
+                        "user": d.get("User"), "file_path": target, "rule": "canary",
+                        "detail": f"decoy file deleted by {_base(image) or 'unknown program'}",
+                        "sha256": self._hash(image) if image and not _under(image, SYSTEM_ROOTS) else None}
+            if BULK_DIRS.search(target) and not BULK_SKIP.search(target) and not _under(image, UNIX_LAYERS):
+                self.deletes.setdefault(image.lower() or "?", collections.deque(maxlen=5000)).append(
+                    (time.time(), target, image))
+            return None
         if eid == 25:   # process tampering
             image = d.get("Image", "")
             # Git for Windows emulates Unix fork(), which Sysmon reports as tampering.
@@ -350,3 +380,156 @@ class SysmonReader:
             return {**base, "event_type": "tamper", "process_name": _base(image), "exe_path": image,
                     "user": d.get("User"), "rule": d.get("Type") or base["rule"]}
         return None
+
+
+    def _bulk_events(self) -> list[dict[str, Any]]:
+        """One event when a program deletes BULK_COUNT+ user files within BULK_WINDOW seconds."""
+        now, out = time.time(), []
+        for key in list(self.deletes):
+            q = self.deletes[key]
+            while q and now - q[0][0] > BULK_WINDOW:
+                q.popleft()
+            if not q:
+                del self.deletes[key]
+                continue
+            if len(q) < BULK_COUNT or now - self.bulk_reported.get(key, 0) < 600:
+                continue
+            self.bulk_reported[key] = now
+            image = q[-1][2]
+            folders = collections.Counter(os.path.dirname(t) for _, t, _ in q)
+            out.append({"timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                        "event_type": "bulk_delete", "process_name": _base(image) or "unknown", "exe_path": image,
+                        "count": len(q), "object_name": folders.most_common(1)[0][0][:512],
+                        "detail": f"{len(q)} files deleted within {BULK_WINDOW} s, in {len(folders)} folder(s)",
+                        "sha256": self._hash(image) if image and not _under(image, SYSTEM_ROOTS) else None})
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Ransomware decoys
+# ---------------------------------------------------------------------------
+DECOYS = ("Passwords 2026.xlsx", "Tax Return 2025.pdf", "Bank Statements.docx")
+SKIP_PROFILES = {"public", "default", "default user", "all users", "wdagutilityaccount", "defaultapppool"}
+FILE_ATTRIBUTE_HIDDEN = 0x2
+
+
+def _hide(path: Path) -> None:
+    try:
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), FILE_ATTRIBUTE_HIDDEN)
+    except (AttributeError, OSError):
+        pass
+
+
+class CanaryWatch:
+    """Keeps decoy files in each user's Documents and reports anything that touches them."""
+
+    def __init__(self, state_dir: Path, users_root: Path = Path(r"C:\Users")) -> None:
+        self.users_root = users_root
+        self.state_file = state_dir / "canary_state.json"
+        self.state: dict[str, dict[str, str | None]] = {}
+        self.last_report: dict[str, float] = {}
+        self.last_ensure = 0.0
+        try:
+            self.state = json.loads(self.state_file.read_text())
+        except (OSError, ValueError):
+            self.state = {}
+
+    def folders(self) -> list[Path]:
+        out = []
+        try:
+            profiles = [p for p in self.users_root.iterdir() if p.is_dir() and p.name.lower() not in SKIP_PROFILES]
+        except OSError:
+            return out
+        for prof in profiles:
+            if not (prof / "NTUSER.DAT").exists():
+                continue
+            for docs in (prof / "Documents", prof / "OneDrive" / "Documents"):
+                if docs.is_dir():
+                    out.append(docs / CANARY_DIR)
+        return out
+
+    def _write(self, folder: Path) -> dict[str, str]:
+        folder.mkdir(exist_ok=True)
+        _hide(folder)
+        (folder / "README.txt").write_text(
+            "These files are decoys placed by your SOC agent to detect ransomware.\r\n"
+            "Please don't open, move or delete them: any change raises an alert.\r\n", encoding="utf-8")
+        hashes = {}
+        for name in DECOYS:
+            body = (f"{name}\r\nDecoy file from your SOC agent. Not real data.\r\n").encode() + \
+                   bytes(random.getrandbits(8) for _ in range(4096))
+            (folder / name).write_bytes(body)
+            hashes[name] = hashlib.sha256(body).hexdigest()
+        hashes["README.txt"] = hashlib.sha256((folder / "README.txt").read_bytes()).hexdigest()
+        return hashes
+
+    def _save(self) -> None:
+        try:
+            tmp = self.state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.state))
+            os.replace(tmp, self.state_file)
+        except OSError as exc:
+            log.warning("canary: can't save state: %s", exc)
+
+    def ensure(self) -> None:
+        """Create decoys in any Documents folder that doesn't have them (new users, first run)."""
+        self.last_ensure = time.time()
+        changed = False
+        for folder in self.folders():
+            if str(folder) not in self.state:
+                try:
+                    self.state[str(folder)] = self._write(folder)
+                    changed = True
+                    log.info("canary: decoys placed in %s", folder)
+                except OSError as exc:
+                    log.warning("canary: can't place decoys in %s: %s", folder, exc)
+        if changed:
+            self._save()
+
+    def check(self) -> list[dict[str, Any]]:
+        if time.time() - self.last_ensure > 3600:
+            self.ensure()
+        events, changed = [], False
+        for key, expected in list(self.state.items()):
+            folder = Path(key)
+            problems = []
+            try:
+                present = {p.name for p in folder.iterdir()} if folder.is_dir() else None
+            except OSError:
+                present = None
+            if present is None:
+                problems.append("the decoy folder was deleted or renamed")
+            else:
+                for name, sha in expected.items():
+                    if sha is None:   # a leftover file already reported
+                        continue
+                    if name not in present:
+                        problems.append(f"{name} deleted or renamed")
+                    else:
+                        try:
+                            if hashlib.sha256((folder / name).read_bytes()).hexdigest() != sha:
+                                problems.append(f"{name} changed")
+                        except OSError:
+                            problems.append(f"{name} unreadable (locked or encrypted?)")
+                for extra in sorted(present - set(expected))[:5]:
+                    problems.append(f"new file {extra}")
+            if not problems:
+                continue
+            if time.time() - self.last_report.get(key, 0) > 600:
+                self.last_report[key] = time.time()
+                events.append({"timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                               "event_type": "canary", "process_name": "unknown", "rule": "canary",
+                               "file_path": str(folder)[:1024], "detail": "; ".join(problems)[:1024]})
+                log.warning("canary: decoys in %s were touched: %s", folder, "; ".join(problems))
+            try:   # put fresh decoys back so the next touch is caught too
+                fresh = self._write(folder)
+                # Leave other files where they are (a ransom note is evidence) and stop re-reporting them.
+                for extra in (present or set()) - set(fresh):
+                    fresh[extra] = None
+                self.state[key] = fresh
+                changed = True
+            except OSError as exc:
+                log.warning("canary: can't restore decoys in %s: %s", folder, exc)
+        if changed:
+            self._save()
+        return events

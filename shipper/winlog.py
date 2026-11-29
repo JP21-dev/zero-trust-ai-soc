@@ -20,6 +20,8 @@ the newest record instead of replaying history.
                          Desktop Users (other groups ignored)
     4625                 failed logins, COUNTED here: one      -> logon     count=failures in the last 10 min
                          event when a source passes 3, 10, 25, 100 or 500 failures
+  Disks  (Microsoft-Windows-Partition/Diagnostic)
+    1006                 a USB or SD-card drive was connected  -> usb       (internal disks ignored)
 
 Routine noise is dropped here: Windows' own built-in scheduled tasks, and repeats of
 the same Defender event within 15 minutes.
@@ -48,7 +50,9 @@ CHANNELS: dict[str, tuple[str, tuple[int, ...]]] = {
     "defender": (DEFENDER, (1116, 1118, 1119, 1121, 5001, 5007, 5010, 5012, 5013)),
     "system": ("System", (7045,)),
     "security": ("Security", (4625, 4698, 4720, 4732)),
+    "usb": ("Microsoft-Windows-Partition/Diagnostic", (1006,)),
 }
+REMOVABLE_BUS = {"7": "USB", "12": "SD card"}
 MAX_PER_READ = 500
 MAX_HASH_BYTES = 64 * 2**20
 DEDUP_SECONDS = 900
@@ -287,6 +291,22 @@ class WinLogReader:
     def convert(self, key: str, eid: int, ts: str, d: dict[str, str]) -> dict[str, Any] | None:
         if key == "defender":
             return self._defender(eid, ts, d)
+        if key == "usb" and eid == 1006:
+            bus = REMOVABLE_BUS.get(str(d.get("BusType", "")).strip())
+            try:
+                size = int(d.get("Capacity") or 0)
+            except ValueError:
+                size = 0
+            if not bus or size <= 0:   # internal disks, and the "removed" record
+                return None
+            clean = lambda v: "" if (v or "").strip().upper() in ("", "NULL") else v.strip()
+            name = " ".join(x for x in (clean(d.get("Manufacturer")), clean(d.get("Model"))) if x) or f"{bus} drive"
+            serial = clean(d.get("SerialNumber"))
+            if self._dup(f"u|{serial}|{name}"):
+                return None
+            return {"timestamp": ts, "event_type": "usb", "process_name": "usb-storage", "rule": "usb_storage",
+                    "object_name": name, "detail": f"{bus}, {size / 1e9:.0f} GB, "
+                                                   + (f"serial {serial}" if serial else "no serial number")}
         if key == "system" and eid == 7045:
             image = d.get("ImagePath", "")
             exe = exe_from_command(image)
