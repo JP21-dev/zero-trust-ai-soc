@@ -1,14 +1,15 @@
 # Zero-Trust Multi-Agent AI SOC
 
-A self-hosted, home-lab **Security Operations Center** where AI agents watch your
-Windows machines' network, file and system activity, and **nothing gets blocked until you approve it with
-a passkey on your phone**.
+A self-hosted, home-lab **Security Operations Center** where AI agents watch your Windows
+machines' network, file and system activity, and **nothing gets blocked until you approve it
+with a passkey on your phone**.
 
 ```
  Endpoints (Windows)            Hub (Docker, Tailscale-only)                     Your phone
  ────────────────────           ─────────────────────────────────────            ──────────
- shipper ── new connections ──► 1. Gatekeeper  drop known-safe apps, strip
-   every 10 s                   │              prompt injections, catch disguises
+ agent ──── events ───────────► 1. Gatekeeper  drop known-safe apps, strip
+  connections, Sysmon,          │              prompt injections, catch disguises
+  Windows logs, decoys          │
                                 2. Detective   "seen this before?" (ChromaDB)
                                 3. Strategist  score 0-100: malware rules + Gemini
                                 │
@@ -18,7 +19,7 @@ a passkey on your phone**.
                                  signed order ◄── verify passkey (WebAuthn) ◄──── fingerprint
  enforcer ◄── polls ─────────── order queue
    checks Ed25519 signature
-   Windows Firewall block ──── result ──► Discord 🛡️ + dashboard
+   firewall block / quarantine ── result ──► Discord 🛡️ + dashboard
 ```
 
 It comes with a live dashboard (dark, purple, passkey sign-in) that shows each agent
@@ -31,15 +32,17 @@ through the real pipeline and posts pass/fail to Discord.
 
 ## Screenshots
 
-![Dashboard: a passkey approval waiting at the top, the five agents working live, and every batch flowing through the pipeline](docs/screenshots/dashboard.png)
+![Dashboard: a passkey approval waiting at the top, the agents working live, and every batch flowing through the pipeline](docs/screenshots/dashboard.png)
 
 *The dashboard: the Warden has paused a plain-malware connection and is waiting for a passkey approval, while the other agents keep analyzing live telemetry.*
 
-![Test lab: ten attack scenarios, all passing](docs/screenshots/test-lab.png)
+![Test lab: attack scenarios, all passing](docs/screenshots/test-lab.png)
 
-*The test lab: ten fake attacks run through the real agents, each checked step by step.*
+*The test lab: fake attacks run through the real agents, each checked step by step.*
 
-<sub>Screenshots use demo data: made-up devices and documentation-only IP addresses.</sub>
+<sub>Screenshots use demo data (made-up devices, documentation-only IP addresses) and show an
+earlier build: the current one adds a sixth agent (the Deployer), an Agent updates panel and
+22 test scenarios.</sub>
 
 ## Features
 
@@ -74,6 +77,9 @@ through the real pipeline and posts pass/fail to Discord.
   they're online and install it only after checking *your passkey's* signature on that exact
   release themselves, so a compromised Hub can't push code to them. A version that doesn't
   start cleanly is rolled back automatically.
+- **Ransomware and USB watch.** Hidden decoy files in each user's Documents raise an alert
+  when anything touches them, as does one program deleting dozens of your files at once.
+  USB drives get a Discord heads-up.
 - **Passkey-approved quarantine.** For a malicious file the Warden proposes a quarantine; once
   you approve, the endpoint moves the file only if its fingerprint still matches, never
   touches `C:\Windows` or Program Files, and can restore it (`shipper.py --restore`).
@@ -86,14 +92,17 @@ through the real pipeline and posts pass/fail to Discord.
   as unprotected on the dashboard.
 - **Zero-trust networking.** Everything is reachable only over your Tailscale tailnet. The
   vector DB has no network egress at all. Containers are read-only, non-root, no capabilities.
+- **A Hub that looks after itself.** An outside uptime monitor alerts you if the Hub goes
+  down, nightly encrypted backups go to OneDrive, and a Tailscale policy keeps your other
+  devices away from everything on the Hub except the SOC's two ports.
 - **Dashboard + test lab.** 22 attack scenarios (prompt injection, masquerading, plain
   malware, hidden PowerShell, fake svchost, known-malware download, Office macro, auto-start
   persistence, LSASS password theft, Defender turned off, malware domain lookup, malicious
   service, scheduled-task persistence, password guessing, new admin account, ransomware, USB
   drive, memory, full attack chain, and false-alarm checks; see the
-  [Threat catalog](#threat-catalog)), with results posted to Discord. A live window follows each test attack through
-  the agents step by step, showing how it's read and stopped, and lets you approve or deny
-  it right there.
+  [Threat catalog](#threat-catalog)), with results posted to Discord. A live window follows
+  each test attack through the agents step by step, showing how it's read and stopped, and
+  lets you approve or deny it right there.
 
 ## Threat catalog
 
@@ -240,6 +249,8 @@ Ideas for new rows. Pull requests welcome.
 | **Tailscale** | On the Hub, every endpoint, and the phone | With MagicDNS + HTTPS certificates enabled |
 | **Discord** | A server where you can create a webhook | Optional but strongly recommended |
 | **Gemini API key** | From [AI Studio](https://aistudio.google.com) | Optional; built-in rules work without it |
+| **abuse.ch Auth-Key** | Free, from [auth.abuse.ch](https://auth.abuse.ch/) | Optional; turns on the malware, domain and C2 lists |
+| **Uptime monitor** | A free [healthchecks.io](https://healthchecks.io) check | Optional; alerts you when the Hub is down |
 
 ## Setup
 
@@ -266,6 +277,7 @@ Set-Content -NoNewline -Encoding ascii secrets\action_signing_secret.txt (New-To
 Set-Content -NoNewline -Encoding ascii secrets\execution_signing_key.txt (New-Token 32)
 Set-Content -NoNewline -Encoding ascii secrets\gemini_api_key.txt 'YOUR_KEY_OR_LEAVE_EMPTY'
 Set-Content -NoNewline -Encoding ascii secrets\discord_webhook_url.txt 'https://discord.com/api/webhooks/...'
+Set-Content -NoNewline -Encoding ascii secrets\abusech_auth_key.txt 'YOUR_KEY_OR_LEAVE_EMPTY'
 icacls secrets /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
 ```
 
@@ -304,16 +316,9 @@ The installer uses an all-users Python, locks the install folder so normal users
 modify code that runs as SYSTEM, pins the Hub's key, does a dry run, and registers a
 startup task. Add `-DryRunEnforcement` to log blocks without touching the firewall first.
 It also pins your enrolled passkeys, so enroll yours (step 2) before installing endpoints.
-
-### Updating
-
-After the first install, endpoints update themselves. Pull the new version on the Hub
-(`git pull`, then `docker compose up -d --build`). Within a minute the Deployer posts
-"📦 New agent build" to Discord; approve it with your passkey, and each endpoint installs it
-within about 5 minutes of being online. The dashboard's **Agent updates** panel shows where
-each one is. Re-run the installer only when an update says it needs it (a new Python
-dependency, or a change to `agent_launcher.py`). Set `DEPLOYER_ENABLED=false` in `.env` to
-update with the installer only.
+Each endpoint gets its own token: on the Hub, `docker exec soc-orchestrator python -m
+app.tokens issue <endpoint-name>`, then pass it with `-TokenFile` or paste it when asked.
+Once every endpoint has one, set `STRICT_ENDPOINT_TOKENS=true` in `.env`.
 
 ### 4. Protect the Hub itself
 
@@ -331,6 +336,16 @@ update with the installer only.
 
 `https://<hub>.ts.net/dashboard`: sign in with your passkey, then try **Test lab → Run all tests**.
 
+## Updating
+
+After the first install, endpoints update themselves. Pull the new version on the Hub
+(`git pull`, then `docker compose up -d --build`). Within a minute the Deployer posts
+"📦 New agent build" to Discord; approve it with your passkey, and each endpoint installs it
+within about 5 minutes of being online. The dashboard's **Agent updates** panel shows where
+each one is. Re-run the installer only when an update says it needs it (a new Python
+dependency, or a change to `agent_launcher.py`). Set `DEPLOYER_ENABLED=false` in `.env` to
+update with the installer only.
+
 ## Limitations
 
 Be honest with yourself about what this does **not** do:
@@ -344,9 +359,12 @@ Be honest with yourself about what this does **not** do:
   port 443 looks like any normal app.
 - **Blocks are per endpoint and Windows-only.** A block on one machine doesn't protect
   others. On a Docker Desktop Hub, Windows Firewall does not cover the containers' WSL2 traffic.
-- **Shared token until you switch.** Endpoints installed before per-endpoint tokens keep the
-  shared one until you re-run the installer; set `STRICT_ENDPOINT_TOKENS=true` once all have
-  their own.
+- **Nothing is contained without you.** That's the point of the design, but it also means a
+  threat at 3 a.m. is reported, not stopped: an approval request you don't answer within
+  2 minutes is denied. Pair it with Defender's Controlled Folder Access if you want
+  automatic ransomware blocking.
+- **The Hub runs only while you're signed in** when it's on Docker Desktop. Set Docker to
+  start at sign-in and use the heartbeat so you know when it's down.
 - **Blocks don't expire** and the dashboard isn't told about `--unblock`.
 - **Single operator.** One set of passkeys; no user management.
 - **Passkey trust starts at install.** The installer trusts the Hub's passkey list, like the
@@ -361,7 +379,9 @@ docker-compose.yml        Hub: orchestrator + ChromaDB, Tailscale-only ports
 .env.example              Hub settings template (copy to .env)
 secrets/                  Docker secrets (git-ignored; see secrets/README.md)
 orchestrator/app/
-  main.py                 FastAPI + LangGraph pipeline (the four agents), Warden, APIs
+  main.py                 FastAPI + LangGraph pipeline (the agents), Warden, Deployer, APIs
+  config.py               Settings from .env
+  warden_ui.py            Passkey enrollment and approval pages
   passkeys.py             WebAuthn enrollment/verification (py_webauthn)
   dashboard_*.py          Dashboard pages, passkey sign-in
   testlab.py              Test-attack scenarios

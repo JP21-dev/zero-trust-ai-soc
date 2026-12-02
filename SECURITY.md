@@ -30,11 +30,19 @@ Key properties the code is designed to keep:
    127.0.0.1 for `tailscale serve`); ChromaDB has no published ports and no egress.
 5. **Enrollment needs Hub access.** New passkeys require a one-time code minted inside
    the container; every enrollment, sign-in and approval is announced in Discord.
+6. **A compromised Hub can't push code.** Agent updates are installed only if a passkey the
+   endpoint pinned at install signed that exact release (the WebAuthn challenge is the
+   release manifest's hash). Releases can't replace the launcher that does rollbacks, and
+   can't go back to an older version.
+7. **Endpoints can't impersonate each other.** Each one has its own token, bound to its name;
+   with `STRICT_ENDPOINT_TOKENS=true` the shared token is refused.
 
 ## Operator responsibilities
 
 - Keep `secrets/` private. Never share `action_signing_secret.txt` or
-  `execution_signing_key.txt`; endpoints only need the shipper token and the public key.
+  `execution_signing_key.txt`; endpoints only need their own token and the public key.
+- Keep the backup passphrase (`secrets/backup_passphrase.txt`) in a password manager too:
+  without it the encrypted backups can't be restored.
 - Treat the Discord webhook URL as a secret (anyone with it can post to your channel).
 - Keep Docker, Tailscale and the base images updated. Pin the ChromaDB image tag once things work.
 - Review Discord notices: an approval, enrollment or sign-in you didn't make is an incident.
