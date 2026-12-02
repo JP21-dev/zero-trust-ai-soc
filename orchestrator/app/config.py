@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     chroma_port: int = 8000
     chroma_collection: str = "soc_telemetry"
 
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_api_base: str = "https://generativelanguage.googleapis.com/v1beta"
     gemini_timeout_seconds: float = 30.0
 

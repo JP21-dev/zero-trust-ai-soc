@@ -1,8 +1,8 @@
 """SOC Hub dashboard: one HTML page, one JS file, one CSS file.
 
 Dark gray + purple. The agents are the centerpiece: what each one is doing now,
-what it did last, and every batch flowing through them. Then devices, the test
-lab, trends and history.
+what it did last, and every batch flowing through them. Devices, the test lab,
+trends and history each have their own tab; approvals stay on top of every tab.
 
 Served under the same strict CSP as the Warden pages (no inline script or style,
 no third-party origins). Charts are hand-drawn SVG. Everything that came from
@@ -28,9 +28,10 @@ DASHBOARD_HTML = """<!doctype html>
   <div id="headline" class="headline" role="status" aria-live="polite"></div>
   <div class="who"><span id="who" class="who-chip" hidden></span><button id="logout" class="ghost" hidden>Sign out</button></div>
 </header>
-<nav id="nav" class="nav" hidden aria-label="Sections">
-  <a href="#agents">Agents</a><a href="#devices">Devices</a><a href="#testlab">Test lab</a>
-  <a href="#trends">Trends</a><a href="#history">History</a>
+<nav id="nav" class="nav" hidden role="tablist" aria-label="Sections">
+  <a href="#agents" role="tab" data-tab="agents">Agents</a><a href="#devices" role="tab" data-tab="devices">Devices</a>
+  <a href="#testlab" role="tab" data-tab="testlab">Test lab</a><a href="#trends" role="tab" data-tab="trends">Trends</a>
+  <a href="#history" role="tab" data-tab="history">History</a>
 </nav>
 
 <main>
@@ -49,7 +50,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div id="pending" class="pending-list"></div>
     </section>
 
-    <section id="agents" class="section">
+    <section id="agents" class="section" data-tab="agents" role="tabpanel">
       <div class="section-head">
         <div><h2>Your AI agents</h2>
           <p class="sub">Every batch of telemetry flows left to right through these agents. Live, updated every few seconds.</p></div>
@@ -61,13 +62,13 @@ DASHBOARD_HTML = """<!doctype html>
       </div>
     </section>
 
-    <section id="devices" class="section">
+    <section id="devices" class="section" data-tab="devices" role="tabpanel">
       <div class="section-head"><div><h2>Devices &amp; services</h2>
         <p class="sub">Everything that takes part in your SOC, what role it plays and what it's doing now.</p></div></div>
       <div id="devgrid" class="devgrid"></div>
     </section>
 
-    <section id="updates" class="section">
+    <section id="updates" class="section" data-tab="devices" role="tabpanel">
       <div class="section-head">
         <div><h2>Agent updates</h2>
           <p class="sub">The Deployer keeps every endpoint on the Hub's current build. Each release needs your passkey, and each endpoint checks that signature itself before installing.</p></div>
@@ -76,7 +77,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="card"><p id="deploy-status" class="sub"></p><div id="rollout" class="tablewrap"></div></div>
     </section>
 
-    <section id="testlab" class="section">
+    <section id="testlab" class="section" data-tab="testlab" role="tabpanel">
       <div class="section-head">
         <div><h2>Test lab</h2>
           <p class="sub">Fire a fake attack through the real agents and check each one did its job.
@@ -88,7 +89,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div id="results" class="results"></div>
     </section>
 
-    <section id="trends" class="section">
+    <section id="trends" class="section" data-tab="trends" role="tabpanel">
       <div class="section-head"><div><h2>Trends</h2><p class="sub">Real traffic only (test attacks excluded)</p></div></div>
       <div id="kpis" class="kpis"></div>
       <div class="grid two">
@@ -107,7 +108,7 @@ DASHBOARD_HTML = """<!doctype html>
       </div>
     </section>
 
-    <section id="history" class="section">
+    <section id="history" class="section" data-tab="history" role="tabpanel">
       <div class="section-head"><div><h2>History</h2></div></div>
       <div class="grid two wide-left">
         <article class="card"><h3>Activity</h3><ol id="timeline" class="timeline"></ol></article>
@@ -194,9 +195,10 @@ background:var(--surface2);border:1px solid var(--line2)}
 background:rgba(13,12,17,.75);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 .nav a{color:var(--text2);text-decoration:none;padding:.3rem .8rem;border-radius:999px;font-size:.85rem;font-weight:600}
 .nav a:hover{background:var(--surface2);color:var(--text)}
+.nav a.on{background:var(--purple-wash);color:var(--text);box-shadow:inset 0 0 0 1px var(--purple)}
 main{max-width:1440px;margin:0 auto;padding:1.25rem 1.5rem 3rem}
 .section{margin-top:2rem}
-.section:first-of-type{margin-top:.5rem}
+.section:first-of-type,.section.first{margin-top:.5rem}
 .section-head{display:flex;justify-content:space-between;align-items:flex-end;gap:1rem;margin-bottom:1rem;flex-wrap:wrap}
 .card{background:linear-gradient(180deg,var(--surface2),var(--surface));border:1px solid var(--line);border-radius:var(--radius);
 padding:1.1rem 1.2rem;min-width:0;box-shadow:var(--shadow)}
@@ -418,7 +420,8 @@ tr:last-child td{border-bottom:0}
 .plain .meta{color:var(--muted);font-size:.76rem;display:block}
 .foot{margin-top:2rem;color:var(--muted);font-size:.8rem;text-align:center}
 @media (max-width:600px){main{padding:1rem}.top{position:static;padding:.6rem 1rem}.headline{order:3;flex-basis:100%}
-.nav{top:0;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start}html{scroll-padding-top:60px}}
+.nav{top:0;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;padding:.4rem .75rem}
+.nav a{flex:none;padding:.45rem .6rem;font-size:.82rem}html{scroll-padding-top:60px}}
 /* live test window */
 .live{position:fixed;right:20px;bottom:20px;z-index:40;width:min(460px,calc(100vw - 32px));max-height:min(74vh,680px);
 display:flex;flex-direction:column;border-radius:16px;overflow:hidden;
@@ -1353,6 +1356,32 @@ function renderLive(d) {
   });
 }
 
+// ---------- tabs ----------
+// One section group at a time. The tab lives in the URL hash, so links like
+// "#testlab" (and the back button) switch tabs.
+const TAB_NAMES = ["agents", "devices", "testlab", "trends", "history"];
+function currentTab() {
+  const h = location.hash.slice(1);
+  if (h === "updates") return "devices";
+  return TAB_NAMES.includes(h) ? h : "agents";
+}
+function showTab() {
+  const tab = currentTab();
+  let first = true;
+  document.querySelectorAll("section[data-tab]").forEach((s) => {
+    s.hidden = s.dataset.tab !== tab;
+    s.classList.toggle("first", !s.hidden && first);
+    if (!s.hidden) first = false;
+  });
+  document.querySelectorAll("#nav a[data-tab]").forEach((a) => {
+    const on = a.dataset.tab === tab;
+    a.classList.toggle("on", on);
+    a.setAttribute("aria-selected", on ? "true" : "false");
+    if (on) a.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  if (last) render(last);   // charts size themselves to a visible box
+}
+
 // ---------- loop ----------
 let last = null, timer = null, ticker = null;
 function render(d) {
@@ -1398,6 +1427,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("visibilitychange", () => { if (!document.hidden && timer) refresh(); });
   let rz = null;
   addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => last && render(last), 150); });
+  addEventListener("hashchange", () => { showTab(); scrollTo(0, 0); });
+  showTab();
   refresh();
 });
 """

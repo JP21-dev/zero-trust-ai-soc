@@ -610,6 +610,11 @@ SCRIPT_HOSTS = LOLBINS | {"wscript.exe", "cscript.exe", "python.exe", "pythonw.e
                           "javaw.exe", "bash.exe", "wsl.exe"}
 RUNNABLE_EXT = re.compile(r"\.(exe|dll|scr|com|pif|msi|msp|ps1|psm1|vbs|vbe|js|jse|wsf|hta|bat|cmd|lnk|jar|cpl|iso|img)$", re.I)
 DOUBLE_EXT = re.compile(r"\.(pdf|docx?|xlsx?|pptx?|txt|jpe?g|png|gif|zip|rar|mp3|mp4|csv|rtf)\s*\.(exe|scr|com|pif|bat|cmd|js|vbs|hta|lnk|msi)$", re.I)
+# Chromium browsers unpack every extension install/update into Temp\chromecrx_* before
+# moving it into the profile. Only the real browser binary gets this pass.
+BROWSER_EXE = re.compile(r"^c:\\(?:program files(?: \(x86\))?|users\\[^\\]+\\appdata\\local)\\(?:google\\chrome|"
+                         r"microsoft\\edge|bravesoftware\\brave-browser)\\application\\(?:chrome|msedge|brave)\.exe$", re.I)
+EXTENSION_UNPACK_DIR = re.compile(r"\\appdata\\local\\temp\\chromecrx_[^\\]+\\", re.I)
 STARTUP_DIR = re.compile(r"\\(?:start menu\\programs\\startup|startup)\\", re.I)
 RUN_KEY = re.compile(r"\\(?:currentversion\\(?:run|runonce|runservices|policies\\explorer\\run)|"
                      r"winlogon\\(?:userinit|shell)|image file execution options\\[^\\]+\\debugger)(?:\\|$)", re.I)
@@ -684,6 +689,9 @@ def behavior_findings(endpoint_id: str, events: list[dict[str, Any]]) -> list[di
         flags: dict[str, str] = {}
         if (hit := intel.lookup(e.get("sha256"))):
             flags["known_malware"] = f"{hit['label']} ({hit['source']})"
+        if (et == "file" and not flags and EXTENSION_UNPACK_DIR.search(path)
+                and BROWSER_EXE.match((e.get("exe_path") or "").replace("/", "\\"))):
+            continue   # a browser extension update, not a dropped file
         # A Defender detection's path isn't new evidence by itself. Excluded folders have
         # no trailing backslash, so one is added before matching.
         if path and SUSPICIOUS_DIR.search(path + "\\" if et == "defender" else path) \
